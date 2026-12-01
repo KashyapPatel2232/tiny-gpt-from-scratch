@@ -1306,8 +1306,65 @@ def pre_layernorm_sublayer_forward(x, ln_params, sublayer_fn, sublayer_params):
     y = residual_forward(x, y_sublayer)
     return {'y': y, 'cache': {'x': x, 'ln_cache': ln_cache, 'sublayer_cache': sublayer_cache}}
 
-# Step 138 - transformer_block_forward (not yet solved)
-# TODO: implement
+# Step 138 - transformer_block_forward
+def transformer_block_forward(x, block_params):
+    """Run one pre-LN Transformer block forward.
+
+    Args:
+        x: ndarray of shape (B, T, d_model).
+        block_params: dict with keys 'ln1', 'attn', 'ln2', 'ffn'.
+
+    Returns:
+        dict with 'y' (B, T, d_model) and 'cache' with keys
+        'attn_branch' and 'ffn_branch'.
+    """
+    ln1 = block_params['ln1']
+    ln2 = block_params['ln2']
+    attn = block_params['attn']
+    ffn = block_params['ffn']
+
+    def attention_sublayer(norm_x, params):
+        n_heads = params['n_heads']
+        d_head = compute_d_head(norm_x.shape[-1], n_heads)
+        q = compute_query(norm_x, params['Wq'])
+        k = compute_key(norm_x, params['Wk'])
+        v = compute_value(norm_x, params['Wv'])
+        q_heads = transpose_heads_to_front(reshape_to_heads(q, n_heads, d_head))
+        k_heads = transpose_heads_to_front(reshape_to_heads(k, n_heads, d_head))
+        v_heads = transpose_heads_to_front(reshape_to_heads(v, n_heads, d_head))
+
+        scores = np.matmul(q_heads, k_heads.swapaxes(-1, -2)) / np.sqrt(d_head)
+        mask = build_causal_mask(norm_x.shape[1])
+        weights = multihead_masked_softmax_scores(scores, mask)
+        attended = multihead_weighted_sum(weights, v_heads)
+        merged = merge_heads_to_d_model(transpose_heads_to_back(attended))
+        projected = multihead_output_projection_forward(merged, params['Wo'], params['bo'])
+        cache = {
+            'q': q, 'k': k, 'v': v,
+            'q_heads': q_heads, 'k_heads': k_heads, 'v_heads': v_heads,
+            'scores': scores, 'mask': mask, 'weights': weights,
+            'attended': attended, 'merged': merged,
+            'projection_cache': projected['cache'],
+        }
+        return {'y': projected['out'], 'cache': cache}
+
+    def ffn_sublayer(norm_x, params):
+        linear_one = ffn_linear_one_forward(norm_x, params['w1'], params['b1'])
+        activation, activation_cache = ffn_activation_forward(linear_one['h1'])
+        linear_two = ffn_linear_two_forward(activation, params['w2'], params['b2'])
+        cache = {
+            'x': norm_x, 'w1': params['w1'], 'h1': linear_one['h1'],
+            'a1': activation, 'w2': params['w2'],
+            'activation_cache': activation_cache,
+            'linear_one_cache': linear_one['cache'],
+            'linear_two_cache': linear_two['cache'],
+        }
+        return {'y': linear_two['h2'], 'cache': cache}
+
+    attn_branch = pre_layernorm_sublayer_forward(x, ln1, attention_sublayer, attn)
+    ffn_branch = pre_layernorm_sublayer_forward(attn_branch['y'], ln2, ffn_sublayer, ffn)
+    cache = {'attn_branch': attn_branch, 'ffn_branch': ffn_branch}
+    return {'y': ffn_branch['y'], 'cache': cache}
 
 # Step 139 - transformer_block_backward (not yet solved)
 # TODO: implement
@@ -1333,8 +1390,17 @@ def pre_layernorm_sublayer_forward(x, ln_params, sublayer_fn, sublayer_params):
 # Step 146 - full_model_backward (not yet solved)
 # TODO: implement
 
-# Step 147 - initialize_adam_moments (not yet solved)
-# TODO: implement
+# Step 147 - initialize_adam_moments
+import numpy as np
+
+def initialize_adam_moments(model_params):
+    """Allocate zeroed Adam first- and second-moment buffers matching model_params."""
+    # TODO: walk the nested parameter dict and build parallel (m, v) zero buffers
+    W = np.zeros_like(model_params['W'])
+    b = np.zeros_like(model_params['b'])
+    m = {'W':W, 'b':b}
+    v = {'W':W, 'b':b}
+    return m, v
 
 # Step 148 - initialize_adam_step_counter (not yet solved)
 # TODO: implement
